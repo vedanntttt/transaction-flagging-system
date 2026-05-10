@@ -1,0 +1,11 @@
+torch
+torch-geometric
+pandas
+numpy
+scikit-learn
+networkx
+matplotlib
+seaborn
+tqdm
+jupyter
+flask

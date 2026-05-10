@@ -1,0 +1,19 @@
+venv/
+__pycache__/
+*.py[cod]
+*.ipynb_checkpoints
+
+# Local datasets and generated model artifacts
+data/
+new output/
+src/models/*.pth
+*.pt
+*.pkl
+*.png
+training_log.txt
+
+# Archives and OS/editor noise
+*.rar
+*.zip
+.DS_Store
+Thumbs.db

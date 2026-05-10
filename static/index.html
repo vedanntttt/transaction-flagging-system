@@ -1,0 +1,923 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+  <title>AML Transaction Flagging</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet"/>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet"/>
+  <script>
+    tailwind.config={theme:{extend:{fontFamily:{sans:['Inter','system-ui','sans-serif'],mono:['JetBrains Mono','monospace']},colors:{primary:{50:'#eef2ff',100:'#e0e7ff',200:'#c7d2fe',300:'#a5b4fc',400:'#818cf8',500:'#6366f1',600:'#4f46e5',700:'#4338ca',800:'#3730a3',900:'#312e81'},surface:{50:'#f8fafc',100:'#f1f5f9',200:'#e2e8f0',300:'#cbd5e1'}}}}}
+  </script>
+  <style>
+    *{box-sizing:border-box}
+    body{font-family:'Inter',system-ui,sans-serif;background:#f8fafc}
+    .card{background:#fff;border-radius:16px;border:1px solid #e2e8f0;box-shadow:0 1px 3px rgba(0,0,0,0.04),0 1px 2px rgba(0,0,0,0.03);transition:box-shadow .2s,transform .2s}
+    .card:hover{box-shadow:0 10px 25px -5px rgba(0,0,0,0.08),0 8px 10px -6px rgba(0,0,0,0.04)}
+    .card-lift:hover{transform:translateY(-2px)}
+    .stat-card{background:linear-gradient(135deg,#fff 0%,#f8fafc 100%);border-radius:16px;border:1px solid #e2e8f0;padding:20px;position:relative;overflow:hidden}
+    .stat-card::before{content:'';position:absolute;top:0;left:0;right:0;height:3px;border-radius:16px 16px 0 0}
+    .stat-card.indigo::before{background:linear-gradient(90deg,#6366f1,#818cf8)}
+    .stat-card.emerald::before{background:linear-gradient(90deg,#10b981,#34d399)}
+    .stat-card.rose::before{background:linear-gradient(90deg,#f43f5e,#fb7185)}
+    .stat-card.amber::before{background:linear-gradient(90deg,#f59e0b,#fbbf24)}
+    .stat-card.blue::before{background:linear-gradient(90deg,#3b82f6,#60a5fa)}
+    .sidebar{background:#fff;border-right:1px solid #e2e8f0}
+    .nav-btn{transition:all .15s;border-radius:10px;color:#64748b}
+    .nav-btn:hover{background:#f1f5f9;color:#334155}
+    .nav-btn.active{background:#eef2ff;color:#4f46e5;font-weight:600}
+    .nav-btn.active .nav-icon{color:#6366f1}
+    .badge{display:inline-flex;align-items:center;gap:4px;padding:3px 10px;border-radius:999px;font-size:11px;font-weight:600;letter-spacing:0.02em}
+    .badge-danger{background:#fef2f2;color:#dc2626;border:1px solid #fecaca}
+    .badge-success{background:#f0fdf4;color:#16a34a;border:1px solid #bbf7d0}
+    .badge-warn{background:#fffbeb;color:#d97706;border:1px solid #fde68a}
+    .badge-info{background:#eef2ff;color:#4f46e5;border:1px solid #c7d2fe}
+    .fade-in{animation:fadeIn .3s ease-out}
+    @keyframes fadeIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
+    canvas{max-height:280px!important}
+    ::-webkit-scrollbar{width:6px}::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:8px}::-webkit-scrollbar-thumb:hover{background:#94a3b8}
+    .range-slider{-webkit-appearance:none;appearance:none;height:6px;border-radius:999px;background:#e2e8f0;outline:none}
+    .range-slider::-webkit-slider-thumb{-webkit-appearance:none;width:20px;height:20px;border-radius:50%;background:#6366f1;cursor:pointer;box-shadow:0 2px 6px rgba(99,102,241,0.4)}
+    .table-row{transition:background .1s}.table-row:hover{background:#f8fafc}
+    .ring-pulse{animation:ringPulse 2s ease-in-out infinite}
+    @keyframes ringPulse{0%,100%{box-shadow:0 0 0 0 rgba(16,185,129,0.3)}50%{box-shadow:0 0 0 6px rgba(16,185,129,0)}}
+  </style>
+</head>
+<body class="min-h-screen bg-surface-50 text-slate-800">
+  <div id="root"></div>
+  <script type="text/babel">
+    const {useState,useEffect,useRef,useCallback} = React;
+
+    /* ── API helper ── */
+    async function apiFetch(url) {
+      const r = await fetch(url);
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      return r.json();
+    }
+
+    /* ── Spinner ── */
+    function Spinner({text='Loading...'}) {
+      return (
+        <div className="flex flex-col items-center justify-center py-20 text-slate-400">
+          <div className="w-8 h-8 border-2 border-primary-200 border-t-primary-600 rounded-full animate-spin mb-3"/>
+          <span className="text-sm font-medium">{text}</span>
+        </div>
+      );
+    }
+
+    /* ── Error state ── */
+    function ErrBox({msg}) {
+      return (
+        <div className="flex flex-col items-center justify-center py-20 text-slate-400">
+          <div className="w-12 h-12 rounded-full bg-rose-50 flex items-center justify-center mb-4">
+            <Icon name="alert" size={24} className="text-rose-400"/>
+          </div>
+          <p className="font-semibold text-slate-600 mb-1">Could not load data</p>
+          <p className="text-sm text-slate-400">{msg||'Model may still be loading — refresh in a moment'}</p>
+        </div>
+      );
+    }
+
+    /* ── Icons ── */
+    const Icon=({name,size=20,className=''})=>{
+      const paths={
+        home:'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-4 0a1 1 0 01-1-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 01-1 1',
+        users:'M12 4.354a4 4 0 110 5.292M15 21H3v-1a6 6 0 0112 0v1zm0 0h6v-1a6 6 0 00-9-5.197m13.5-9a2.5 2.5 0 11-5 0 2.5 2.5 0 015 0z',
+        target:'M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z',
+        search:'M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z',
+        chart:'M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z',
+        alert:'M12 9v2m0 4h.01m-6.938 4h13.856c1.54 0 2.502-1.667 1.732-2.5L13.732 4c-.77-.833-1.964-.833-2.732 0L4.082 16.5c-.77.833.192 2.5 1.732 2.5z',
+        check:'M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z',
+        shield:'M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z',
+        play:'M14.752 11.168l-3.197-2.132A1 1 0 0010 9.87v4.263a1 1 0 001.555.832l3.197-2.132a1 1 0 000-1.664z M21 12a9 9 0 11-18 0 9 9 0 0118 0z'
+      };
+      return <svg xmlns="http://www.w3.org/2000/svg" className={className} width={size} height={size} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]||paths.home}/></svg>;
+    };
+
+    /* ── Chart ── */
+    function ChartCanvas({config}){
+      const ref=useRef(null),chart=useRef(null);
+      useEffect(()=>{
+        if(!config)return;
+        if(chart.current)chart.current.destroy();
+        chart.current=new Chart(ref.current.getContext('2d'),config);
+        return()=>{if(chart.current)chart.current.destroy()};
+      },[config]);
+      return <canvas ref={ref}/>;
+    }
+
+    /* ── Stat Card ── */
+    function Stat({label,value,sub,color='indigo',icon}){
+      return(
+        <div className={'stat-card card-lift '+color}>
+          <div className="flex items-start justify-between">
+            <div>
+              <p className="text-xs font-semibold text-slate-400 uppercase tracking-wider">{label}</p>
+              <p className="text-2xl font-extrabold text-slate-800 mt-1.5">{value}</p>
+              {sub&&<p className="text-xs text-slate-400 mt-1">{sub}</p>}
+            </div>
+            {icon&&<div className={'p-2.5 rounded-xl '+(color==='rose'?'bg-rose-50 text-rose-500':color==='emerald'?'bg-emerald-50 text-emerald-500':color==='amber'?'bg-amber-50 text-amber-500':color==='blue'?'bg-blue-50 text-blue-500':'bg-indigo-50 text-indigo-500')}><Icon name={icon} size={22}/></div>}
+          </div>
+        </div>
+      );
+    }
+
+    /* ═══════════════════ OVERVIEW ═══════════════════ */
+    function Overview({th,setTh}){
+      const [metrics,setMetrics]=useState(null);
+      const [dist,setDist]=useState(null);
+      const [status,setStatus]=useState(null);
+      const [err,setErr]=useState(false);
+
+      useEffect(()=>{
+        setErr(false);
+        Promise.all([
+          apiFetch('/api/metrics/'+th),
+          apiFetch('/api/score-distribution'),
+          apiFetch('/api/status')
+        ]).then(([m,d,s])=>{setMetrics(m);setDist(d);setStatus(s);}).catch(()=>setErr(true));
+      },[th]);
+
+      if(err) return <ErrBox/>;
+      if(!metrics||!dist) return <Spinner text="Loading dashboard..."/>;
+
+      const cmCfg={type:'bar',data:{labels:['True Neg','False Pos','False Neg','True Pos'],datasets:[{data:[metrics.tn,metrics.fp,metrics.fn,metrics.tp],backgroundColor:['#34d399','#fb7185','#fbbf24','#818cf8'],borderRadius:8,borderSkipped:false}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{y:{beginAtZero:true,grid:{color:'#f1f5f9'},ticks:{color:'#94a3b8'}},x:{grid:{display:false},ticks:{color:'#94a3b8'}}}}};
+
+      const distCfg={type:'bar',data:{labels:dist.bins.map(b=>b.toFixed(2)),datasets:[{label:'Legit',data:dist.legit,backgroundColor:'rgba(52,211,153,0.6)',borderRadius:2},{label:'Fraud',data:dist.fraud,backgroundColor:'rgba(251,113,133,0.6)',borderRadius:2}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{position:'top',labels:{color:'#64748b',font:{size:11,family:'Inter'}}}},scales:{x:{grid:{display:false},ticks:{color:'#94a3b8',font:{size:10}}},y:{beginAtZero:true,grid:{color:'#f1f5f9'},ticks:{color:'#94a3b8'}}}}};
+
+      return(
+        <div className="fade-in space-y-6">
+          <div className="flex items-center justify-between flex-wrap gap-4">
+            <div>
+              <h1 className="text-2xl font-bold text-slate-800">Dashboard</h1>
+              <p className="text-sm text-slate-400 mt-0.5">Real-time fraud detection analytics</p>
+            </div>
+            <div className="card px-4 py-2.5 flex items-center gap-3">
+              <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Threshold</span>
+              <input type="range" min="0.01" max="0.99" step="0.01" value={th} onChange={e=>setTh(+e.target.value)} className="range-slider w-28"/>
+              <span className="text-sm font-bold text-primary-600 bg-primary-50 px-2.5 py-1 rounded-lg font-mono">{th.toFixed(2)}</span>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+            <Stat label="Total Txns" value={(status?.total_transactions||0).toLocaleString()} color="blue" icon="chart"/>
+            <Stat label="Frauds Caught" value={metrics.tp.toLocaleString()} sub={'of '+(metrics.tp+metrics.fn).toLocaleString()+' total frauds'} color="indigo" icon="shield"/>
+            <Stat label="Recall" value={metrics.recall+'%'} sub="Detection rate" color="emerald" icon="check"/>
+            <Stat label="Precision" value={metrics.precision+'%'} sub="Flag accuracy" color="amber" icon="target"/>
+            <Stat label="False Alarms" value={metrics.fp.toLocaleString()} sub="Innocent flagged" color="rose" icon="alert"/>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <div className="card p-5">
+              <h3 className="text-sm font-semibold text-slate-700 mb-4">Confusion Matrix</h3>
+              <div style={{height:250}}><ChartCanvas config={cmCfg}/></div>
+            </div>
+            <div className="card p-5">
+              <h3 className="text-sm font-semibold text-slate-700 mb-4">Score Distribution</h3>
+              <div style={{height:250}}><ChartCanvas config={distCfg}/></div>
+            </div>
+          </div>
+
+          <div className="card p-5">
+            <h3 className="text-sm font-semibold text-slate-700 mb-4">Classification Breakdown</h3>
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              {[{l:'True Negatives',v:metrics.tn.toLocaleString(),c:'text-emerald-600',bg:'bg-emerald-50',b:'border-emerald-100'},{l:'True Positives',v:metrics.tp.toLocaleString(),c:'text-indigo-600',bg:'bg-indigo-50',b:'border-indigo-100'},{l:'False Positives',v:metrics.fp.toLocaleString(),c:'text-rose-600',bg:'bg-rose-50',b:'border-rose-100'},{l:'False Negatives',v:metrics.fn.toLocaleString(),c:'text-amber-600',bg:'bg-amber-50',b:'border-amber-100'}].map(x=>
+                <div key={x.l} className={x.bg+' border '+x.b+' rounded-xl p-4 text-center'}>
+                  <div className={'text-2xl font-bold '+x.c}>{x.v}</div>
+                  <div className="text-xs text-slate-500 mt-1 font-medium">{x.l}</div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    /* ═══════════════════ THRESHOLD TUNER ═══════════════════ */
+    function ThresholdTuner({th,setTh,sweep}){
+      const [metrics,setMetrics]=useState(null);
+      const [err,setErr]=useState(false);
+
+      useEffect(()=>{
+        setErr(false);
+        apiFetch('/api/metrics/'+th).then(setMetrics).catch(()=>setErr(true));
+      },[th]);
+
+      if(err) return <ErrBox/>;
+      if(!metrics||!sweep) return <Spinner text="Loading threshold data..."/>;
+
+      const cfg={type:'line',data:{labels:sweep.map(p=>p.threshold.toFixed(2)),datasets:[
+        {label:'Recall %',data:sweep.map(p=>p.recall),borderColor:'#f43f5e',backgroundColor:'rgba(244,63,94,0.06)',fill:true,tension:0.35,borderWidth:2.5,pointRadius:3,pointBackgroundColor:'#f43f5e'},
+        {label:'Precision %',data:sweep.map(p=>p.precision),borderColor:'#10b981',backgroundColor:'rgba(16,185,129,0.06)',fill:true,tension:0.35,borderWidth:2.5,pointRadius:3,pointBackgroundColor:'#10b981'},
+        {label:'F1 %',data:sweep.map(p=>p.f1),borderColor:'#6366f1',borderDash:[6,4],tension:0.35,borderWidth:2.5,pointRadius:3,pointBackgroundColor:'#6366f1'}
+      ]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{position:'top',labels:{color:'#64748b',font:{size:11,family:'Inter'},usePointStyle:true,pointStyle:'circle'}}},scales:{x:{grid:{display:false},ticks:{color:'#94a3b8'}},y:{beginAtZero:true,max:105,grid:{color:'#f1f5f9'},ticks:{color:'#94a3b8'}}}}};
+
+      return(
+        <div className="fade-in space-y-6">
+          <div><h1 className="text-2xl font-bold text-slate-800">Threshold Tuner</h1><p className="text-sm text-slate-400 mt-0.5">Balance fraud detection vs false alarms</p></div>
+          <div className="card p-6">
+            <div className="flex items-center gap-6 mb-6">
+              <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Threshold</span>
+              <input type="range" min="0.01" max="0.99" step="0.01" value={th} onChange={e=>setTh(+e.target.value)} className="range-slider flex-1 h-2"/>
+              <span className="text-3xl font-extrabold text-primary-600 font-mono">{th.toFixed(2)}</span>
+            </div>
+            <div className="grid grid-cols-4 gap-3">
+              {[{l:'Recall',v:metrics.recall+'%',bg:'bg-rose-50',c:'text-rose-600',b:'border-rose-100'},{l:'Precision',v:metrics.precision+'%',bg:'bg-emerald-50',c:'text-emerald-600',b:'border-emerald-100'},{l:'F1 Score',v:metrics.f1+'%',bg:'bg-indigo-50',c:'text-indigo-600',b:'border-indigo-100'},{l:'False Alarms',v:metrics.fp.toLocaleString(),bg:'bg-amber-50',c:'text-amber-600',b:'border-amber-100'}].map(x=>
+                <div key={x.l} className={x.bg+' border '+x.b+' rounded-xl p-4 text-center'}>
+                  <div className={'text-xl font-bold '+x.c}>{x.v}</div>
+                  <div className="text-xs text-slate-500 mt-1 font-medium">{x.l}</div>
+                </div>
+              )}
+            </div>
+          </div>
+          <div className="card p-5"><h3 className="text-sm font-semibold text-slate-700 mb-3">Performance Curves</h3><div style={{height:280}}><ChartCanvas config={cfg}/></div></div>
+          <div className="card p-5 overflow-x-auto">
+            <h3 className="text-sm font-semibold text-slate-700 mb-3">Comparison Table</h3>
+            <table className="w-full text-sm">
+              <thead><tr className="border-b border-slate-100 text-xs text-slate-400 uppercase tracking-wider">
+                <th className="text-left py-2.5 px-3">Threshold</th><th className="text-right py-2.5 px-3">Caught</th><th className="text-right py-2.5 px-3">Recall</th><th className="text-right py-2.5 px-3">Precision</th><th className="text-right py-2.5 px-3">F1</th><th className="text-right py-2.5 px-3">False Alarms</th>
+              </tr></thead>
+              <tbody>{sweep.map(p=>
+                <tr key={p.threshold} className={'table-row border-b border-slate-50 '+(Math.abs(p.threshold-th)<0.03?'bg-indigo-50/60 font-semibold':'')}>
+                  <td className="py-2 px-3 font-mono text-slate-600">{p.threshold.toFixed(2)}</td>
+                  <td className="py-2 px-3 text-right">{p.caught}/{p.total_frauds}</td>
+                  <td className="py-2 px-3 text-right">{p.recall}%</td>
+                  <td className="py-2 px-3 text-right">{p.precision}%</td>
+                  <td className="py-2 px-3 text-right">{p.f1}%</td>
+                  <td className="py-2 px-3 text-right text-rose-500 font-medium">{p.false_alarms.toLocaleString()}</td>
+                </tr>
+              )}</tbody>
+            </table>
+          </div>
+        </div>
+      );
+    }
+
+    /* ═══════════════════ FLAGGED ACCOUNTS ═══════════════════ */
+    /* ═══════════════════ TRANSACTION NETWORK GRAPH ═══════════════════ */
+    function NetworkGraph({centerAcc, transactions}){
+      const W=560, H=340, cx=W/2, cy=H/2, R=120, NODE_R=22, CENTER_R=28;
+
+      /* collect unique peer accounts */
+      const peers=[...new Set(transactions.flatMap(t=>[t.from,t.to]).filter(a=>a!==centerAcc))].slice(0,10);
+      const n=peers.length;
+
+      /* node positions */
+      const pos={[centerAcc]:{x:cx,y:cy}};
+      peers.forEach((acc,i)=>{
+        const angle=(2*Math.PI*i/n)-Math.PI/2;
+        pos[acc]={x:cx+R*Math.cos(angle),y:cy+R*Math.sin(angle)};
+      });
+
+      /* per-peer fraud flag */
+      const peerFraud={};
+      transactions.forEach(t=>{
+        if(t.predicted==='fraud'){peerFraud[t.from]=true;peerFraud[t.to]=true;}
+      });
+
+      /* edge colour by prob */
+      const edgeColor=p=>p>=0.9?'#ef4444':p>=0.7?'#f97316':p>=0.4?'#eab308':'#94a3b8';
+
+      /* arrowhead marker ids */
+      const mkFraud='ah-fraud', mkLegit='ah-legit', mkWarn='ah-warn', mkMed='ah-med';
+
+      /* shorten edge so it doesn't overlap nodes */
+      function shorten(x1,y1,x2,y2,r1,r2){
+        const dx=x2-x1,dy=y2-y1,d=Math.sqrt(dx*dx+dy*dy)||1;
+        const ux=dx/d,uy=dy/d;
+        return{x1:x1+ux*r1,y1:y1+uy*r1,x2:x2-ux*r2,y2:y2-uy*r2};
+      }
+
+      return(
+        <div className="rounded-xl overflow-hidden border border-slate-100 bg-white">
+          {/* header */}
+          <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-100 flex items-center justify-between">
+            <span className="text-xs font-semibold text-slate-600 uppercase tracking-wider">Transaction Network Graph</span>
+            <div className="flex items-center gap-3 text-[10px] font-medium text-slate-500">
+              <span className="flex items-center gap-1"><span className="inline-block w-6 h-1 rounded bg-rose-500"/>&ge;0.9 fraud</span>
+              <span className="flex items-center gap-1"><span className="inline-block w-6 h-1 rounded bg-orange-400"/>&ge;0.7</span>
+              <span className="flex items-center gap-1"><span className="inline-block w-6 h-1 rounded bg-yellow-400"/>&ge;0.4</span>
+              <span className="flex items-center gap-1"><span className="inline-block w-6 h-1 rounded bg-slate-300"/>legit</span>
+            </div>
+          </div>
+          {n===0?(
+            <div className="flex items-center justify-center h-32 text-slate-400 text-sm">No connected accounts found</div>
+          ):(
+            <svg width="100%" viewBox={`0 0 ${W} ${H}`} style={{maxHeight:340}}>
+              <defs>
+                {[{id:mkFraud,col:'#ef4444'},{id:mkWarn,col:'#f97316'},{id:mkMed,col:'#eab308'},{id:mkLegit,col:'#94a3b8'}].map(({id,col})=>(
+                  <marker key={id} id={id} markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
+                    <path d="M0,0 L0,6 L8,3 z" fill={col}/>
+                  </marker>
+                ))}
+                <radialGradient id="centerGrad" cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stopColor="#818cf8"/>
+                  <stop offset="100%" stopColor="#4f46e5"/>
+                </radialGradient>
+              </defs>
+
+              {/* edges */}
+              {transactions.map(t=>{
+                const sp=pos[t.from],ep=pos[t.to];
+                if(!sp||!ep)return null;
+                const isSelf=t.from===t.to;
+                if(isSelf){
+                  /* self-loop arc */
+                  const selfR=(t.from===centerAcc)?CENTER_R:NODE_R;
+                  const lx=sp.x,ly=sp.y-selfR;
+                  const col=edgeColor(t.prob);
+                  const mkId=t.prob>=0.9?mkFraud:t.prob>=0.7?mkWarn:t.prob>=0.4?mkMed:mkLegit;
+                  return(
+                    <path key={t.id} d={`M${lx-10},${ly} C${lx-40},${ly-50} ${lx+40},${ly-50} ${lx+10},${ly}`}
+                      fill="none" stroke={col} strokeWidth={t.prob>0.7?2.5:1.5} opacity="0.85"
+                      markerEnd={`url(#${mkId})`} strokeDasharray={t.predicted==='fraud'?'none':'5,3'}/>
+                  );
+                }
+                const isCenter=t.from===centerAcc||t.to===centerAcc;
+                const r1=t.from===centerAcc?CENTER_R:NODE_R;
+                const r2=t.to===centerAcc?CENTER_R:NODE_R;
+                const {x1,y1,x2,y2}=shorten(sp.x,sp.y,ep.x,ep.y,r1+2,r2+8);
+                const col=edgeColor(t.prob);
+                const mkId=t.prob>=0.9?mkFraud:t.prob>=0.7?mkWarn:t.prob>=0.4?mkMed:mkLegit;
+                return(
+                  <line key={t.id} x1={x1} y1={y1} x2={x2} y2={y2}
+                    stroke={col} strokeWidth={isCenter?(t.prob>0.7?2.5:1.5):(t.prob>0.7?2:1)}
+                    opacity={isCenter?0.9:0.6} markerEnd={`url(#${mkId})`}
+                    strokeDasharray={t.predicted==='fraud'?'none':'5,3'}/>
+                );
+              })}
+
+              {/* peer nodes */}
+              {peers.map(acc=>{
+                const {x,y}=pos[acc];
+                const isFraud=peerFraud[acc];
+                const fill=isFraud?'#fef2f2':'#f8fafc';
+                const stroke=isFraud?'#f87171':'#cbd5e1';
+                const textCol=isFraud?'#dc2626':'#475569';
+                return(
+                  <g key={acc}>
+                    {isFraud&&<circle cx={x} cy={y} r={NODE_R+5} fill="#fef2f2" opacity="0.5"/>}
+                    <circle cx={x} cy={y} r={NODE_R} fill={fill} stroke={stroke} strokeWidth={isFraud?2:1.5}/>
+                    <text x={x} y={y+1} textAnchor="middle" dominantBaseline="middle"
+                      fontSize="9" fontWeight="600" fontFamily="JetBrains Mono,monospace" fill={textCol}>
+                      #{acc}
+                    </text>
+                    <text x={x} y={y+NODE_R+11} textAnchor="middle" fontSize="8" fill="#94a3b8" fontFamily="Inter,sans-serif">
+                      {isFraud?'flagged':'clean'}
+                    </text>
+                  </g>
+                );
+              })}
+
+              {/* center node (flagged account) */}
+              <circle cx={cx} cy={cy} r={CENTER_R+6} fill="#eef2ff" opacity="0.7"/>
+              <circle cx={cx} cy={cy} r={CENTER_R} fill="url(#centerGrad)" stroke="#4f46e5" strokeWidth="2"/>
+              <text x={cx} y={cy-4} textAnchor="middle" dominantBaseline="middle"
+                fontSize="9" fontWeight="700" fontFamily="JetBrains Mono,monospace" fill="#fff">
+                #{centerAcc}
+              </text>
+              <text x={cx} y={cy+9} textAnchor="middle" fontSize="8" fill="#c7d2fe" fontFamily="Inter,sans-serif">flagged</text>
+            </svg>
+          )}
+          <div className="px-4 py-2 bg-slate-50 border-t border-slate-100 text-[10px] text-slate-400">
+            Nodes = accounts &nbsp;|&nbsp; Edges = transactions (solid = predicted fraud, dashed = legit) &nbsp;|&nbsp; Arrows show money flow direction
+          </div>
+        </div>
+      );
+    }
+
+    /* ═══════════════════ FLAGGED ACCOUNTS ═══════════════════ */
+    function FlaggedAccounts({th,setTh}){
+      const [accounts,setAccounts]=useState([]);
+      const [uniqueTxnCount,setUniqueTxnCount]=useState(0);
+      const [loading,setLoading]=useState(true);
+      const [sel,setSel]=useState(null);
+      const [roleFilter,setRoleFilter]=useState('all'); /* all | sender | receiver */
+
+      useEffect(()=>{
+        setLoading(true);
+        setSel(null);
+        apiFetch('/api/transactions?filter=fraud&per_page=10000&threshold='+th)
+          .then(data=>{
+            const map={};
+            /* track unique transaction IDs to avoid double-counting in stats */
+            const uniqueIds=new Set();
+            data.transactions.forEach(t=>{
+              uniqueIds.add(t.id);
+
+              /* group by sender */
+              if(!map[t.from])map[t.from]={acc:t.from,role:'sender',txns:[],maxProb:0,flaggedCount:0,tpCount:0};
+              const a=map[t.from];
+              a.txns.push(t);
+              if(t.prob>a.maxProb)a.maxProb=t.prob;
+              if(t.predicted==='fraud')a.flaggedCount++;
+              if(t.predicted==='fraud'&&t.actual==='fraud')a.tpCount++;
+
+              /* also group by receiver (only if different account — skip self-loops) */
+              if(t.to!==t.from){
+                if(!map[t.to])map[t.to]={acc:t.to,role:'receiver',txns:[],maxProb:0,flaggedCount:0,tpCount:0};
+                const b=map[t.to];
+                if(!b.txns.find(x=>x.id===t.id))b.txns.push(t);
+                if(t.prob>b.maxProb)b.maxProb=t.prob;
+                /* receiver's flaggedCount = number of INCOMING fraud txns (not double of sender's) */
+                if(t.predicted==='fraud')b.flaggedCount++;
+                if(t.predicted==='fraud'&&t.actual==='fraud')b.tpCount++;
+              }
+            });
+            setUniqueTxnCount(uniqueIds.size);
+            setAccounts(Object.values(map).sort((a,b)=>b.maxProb-a.maxProb));
+            setLoading(false);
+          }).catch(()=>setLoading(false));
+      },[th]);
+
+      const risk=a=>a.tpCount>=2?'CRITICAL':a.flaggedCount>=2||a.maxProb>0.8?'HIGH':'MEDIUM';
+      const rc={CRITICAL:'badge-danger',HIGH:'badge-warn',MEDIUM:'badge-info'};
+
+      const filtered=roleFilter==='all'?accounts:accounts.filter(a=>a.role===roleFilter);
+
+      return(
+        <div className="fade-in space-y-6">
+          <div className="flex items-start justify-between flex-wrap gap-3">
+            <div>
+              <h1 className="text-2xl font-bold text-slate-800">Flagged Accounts</h1>
+              <p className="text-sm text-slate-400 mt-0.5">Suspicious accounts ranked by max fraud probability — click to view transaction network graph</p>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="card px-4 py-2.5 flex items-center gap-3">
+                <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Threshold</span>
+                <input type="range" min="0.01" max="0.99" step="0.01" value={th} onChange={e=>setTh(+e.target.value)} className="range-slider w-28"/>
+                <span className="text-sm font-bold text-primary-600 bg-primary-50 px-2.5 py-1 rounded-lg font-mono">{th.toFixed(2)}</span>
+              </div>
+              <div className="flex gap-1.5 bg-slate-100 p-1 rounded-xl text-xs font-semibold">
+                {['all','sender','receiver'].map(r=>(
+                  <button key={r} onClick={()=>setRoleFilter(r)}
+                    className={'px-3 py-1.5 rounded-lg capitalize transition '+(roleFilter===r?'bg-white shadow text-slate-700':'text-slate-400 hover:text-slate-600')}>
+                    {r}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+          {loading?<Spinner text="Loading flagged accounts..."/>:(
+            <>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+                <Stat label="Flagged Accounts" value={filtered.length} color="rose" icon="users"/>
+                <Stat label="Critical" value={filtered.filter(a=>risk(a)==='CRITICAL').length} color="rose" icon="alert"/>
+                <Stat label="High Risk" value={filtered.filter(a=>risk(a)==='HIGH').length} color="amber" icon="alert"/>
+                <Stat label="Unique Flagged Txns" value={uniqueTxnCount} color="indigo" icon="search"/>
+              </div>
+              <div className="space-y-3">
+                {filtered.slice(0,200).map(a=>{
+                  const r=risk(a);const open=sel===a.acc;
+                  return(
+                    <div key={a.acc} className="card overflow-hidden">
+                      <div className="p-4 cursor-pointer hover:bg-slate-50 transition flex items-center justify-between" onClick={()=>setSel(open?null:a.acc)}>
+                        <div className="flex items-center gap-4">
+                          <div className={'w-10 h-10 rounded-full flex items-center justify-center text-sm font-bold font-mono '+(r==='CRITICAL'?'bg-rose-100 text-rose-600':r==='HIGH'?'bg-amber-100 text-amber-600':'bg-blue-100 text-blue-600')}>
+                            {String(a.acc).slice(-2)}
+                          </div>
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-semibold text-slate-800 font-mono">Account #{a.acc}</span>
+                              <span className={'badge '+rc[r]}>{r}</span>
+                              <span className={'badge '+(a.role==='sender'?'badge-danger':'badge-info')} style={{fontSize:'9px'}}>
+                                {a.role==='sender'?'sender':'receiver'}
+                              </span>
+                            </div>
+                            <div className="text-xs text-slate-400 flex gap-3 mt-0.5">
+                              <span>{a.txns.length} transactions</span>
+                              <span>{a.flaggedCount} flagged</span>
+                              <span>{a.tpCount} confirmed fraud</span>
+                            </div>
+                          </div>
+                        </div>
+                        <div className="text-right">
+                          <div className="font-bold text-rose-600 font-mono text-sm">{a.maxProb.toFixed(4)}</div>
+                          <div className="text-xs text-slate-400">max probability</div>
+                          <button className="text-xs text-primary-500 font-medium mt-0.5">{open?'Hide \u2191':'View network \u2193'}</button>
+                        </div>
+                      </div>
+                      {open&&(
+                        <div className="border-t border-slate-100 p-4 bg-slate-50/50 space-y-4">
+                          {/* network graph */}
+                          <NetworkGraph centerAcc={a.acc} transactions={a.txns}/>
+
+                          {/* account summary row */}
+                          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                            {[
+                              {l:'Total Txns',v:a.txns.length,c:'text-slate-700'},
+                              {l:'Flagged',v:a.flaggedCount,c:'text-rose-600'},
+                              {l:'Confirmed Fraud',v:a.tpCount,c:'text-rose-700'},
+                              {l:'Max Prob',v:a.maxProb.toFixed(4),c:'text-rose-600'},
+                            ].map(x=>(
+                              <div key={x.l} className="bg-white border border-slate-100 rounded-xl p-3 text-center">
+                                <div className={'text-lg font-bold font-mono '+x.c}>{x.v}</div>
+                                <div className="text-[10px] text-slate-400 mt-0.5 font-medium uppercase tracking-wide">{x.l}</div>
+                              </div>
+                            ))}
+                          </div>
+
+                          {/* transaction list */}
+                          <div>
+                            <h4 className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2">Transactions (sorted by fraud score)</h4>
+                            <div className="space-y-2">
+                              {[...a.txns].sort((x,y)=>y.prob-x.prob).map(t=>(
+                                <div key={t.id} className="bg-white border border-slate-100 rounded-xl p-3 flex items-center justify-between text-sm">
+                                  <div className="flex items-center gap-3">
+                                    <span className="text-slate-300 font-mono text-xs">#{t.id}</span>
+                                    <div className="flex items-center gap-1.5 font-mono text-xs">
+                                      <span className={'px-2 py-0.5 rounded-lg text-[10px] font-semibold '+(t.from===a.acc?'bg-indigo-50 text-indigo-600':'bg-slate-100 text-slate-500')}>
+                                        #{t.from}
+                                      </span>
+                                      <span className="text-slate-300">&rarr;</span>
+                                      <span className={'px-2 py-0.5 rounded-lg text-[10px] font-semibold '+(t.to===a.acc?'bg-indigo-50 text-indigo-600':'bg-slate-100 text-slate-500')}>
+                                        #{t.to}
+                                      </span>
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-2">
+                                    <span className={'badge '+(t.predicted==='fraud'?'badge-danger':'badge-success')}>
+                                      {t.predicted==='fraud'?'Fraud':'Legit'} ({t.prob.toFixed(4)})
+                                    </span>
+                                    {t.actual==='fraud'&&<span className="badge bg-rose-600 text-white border-rose-600 text-[10px]">Confirmed</span>}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </div>
+      );
+    }
+
+    /* ═══════════════════ TRANSACTION INSPECTOR ═══════════════════ */
+    function Inspector({th,setTh}){
+      const [txns,setTxns]=useState([]);
+      const [total,setTotal]=useState(0);
+      const [pages,setPages]=useState(1);
+      const [loading,setLoading]=useState(false);
+      const [filter,setFilter]=useState('all');
+      const [page,setPage]=useState(1);
+      const [acc,setAcc]=useState('');
+
+      const loadData=useCallback(()=>{
+        setLoading(true);
+        apiFetch('/api/transactions?filter='+filter+'&page='+page+'&per_page=25&threshold='+th+'&account='+acc)
+          .then(data=>{
+            setTxns(data.transactions);
+            setTotal(data.total);
+            setPages(data.total_pages);
+            setLoading(false);
+          }).catch(()=>setLoading(false));
+      },[filter,page,th,acc]);
+
+      useEffect(()=>{loadData();},[loadData]);
+      useEffect(()=>{setPage(1);},[filter,acc,th]);
+
+      const filters=[{k:'all',l:'All'},{k:'fraud',l:'Flagged'},{k:'caught',l:'Caught'},{k:'missed',l:'Missed'},{k:'false_alarm',l:'False Alarms'}];
+
+      return(
+        <div className="fade-in space-y-6">
+          <div className="flex items-center justify-between flex-wrap gap-4">
+            <div>
+              <h1 className="text-2xl font-bold text-slate-800">Transaction Inspector</h1>
+              <p className="text-sm text-slate-400 mt-0.5">Browse real model predictions on the full dataset</p>
+            </div>
+            <div className="card px-4 py-2.5 flex items-center gap-3">
+              <span className="text-xs font-semibold text-slate-400 uppercase tracking-wider">Threshold</span>
+              <input type="range" min="0.01" max="0.99" step="0.01" value={th} onChange={e=>setTh(+e.target.value)} className="range-slider w-24"/>
+              <span className="text-sm font-bold text-primary-600 bg-primary-50 px-2.5 py-1 rounded-lg font-mono">{th.toFixed(2)}</span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {filters.map(f=>
+              <button key={f.k} onClick={()=>setFilter(f.k)} className={'px-4 py-2 rounded-xl text-sm font-medium border transition '+(filter===f.k?'bg-primary-600 text-white border-primary-600 shadow-md shadow-primary-200':'bg-white text-slate-500 border-slate-200 hover:border-slate-300 hover:text-slate-700')}>{f.l}</button>
+            )}
+            <div className="relative ml-2">
+              <Icon name="search" size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-300"/>
+              <input placeholder="Account ID..." value={acc} onChange={e=>setAcc(e.target.value)} className="pl-9 pr-4 py-2 rounded-xl text-sm bg-white border border-slate-200 outline-none focus:border-primary-400 focus:ring-2 focus:ring-primary-100 w-40 text-slate-700 placeholder-slate-300"/>
+            </div>
+          </div>
+
+          <div className="text-xs text-slate-400 font-medium">{total.toLocaleString()} results{pages>1?' \u2014 Page '+page+' of '+pages:''}</div>
+
+          {loading?<Spinner text="Loading transactions..."/>:(
+            <div className="card overflow-hidden">
+              <table className="w-full text-sm">
+                <thead><tr className="bg-slate-50 border-b border-slate-100 text-xs text-slate-400 uppercase tracking-wider">
+                  <th className="text-left py-3 px-4">Tx #</th>
+                  <th className="text-left py-3 px-4">From</th>
+                  <th className="text-left py-3 px-4">To</th>
+                  <th className="text-right py-3 px-4">Fraud Score</th>
+                  <th className="text-center py-3 px-4">Predicted</th>
+                  <th className="text-center py-3 px-4">Actual</th>
+                  <th className="text-center py-3 px-4">Correct</th>
+                </tr></thead>
+                <tbody>{txns.map(t=>(
+                  <tr key={t.id} className={'table-row border-b border-slate-50 '+(t.correct?'':'bg-amber-50/30')}>
+                    <td className="py-2.5 px-4 font-mono text-xs text-slate-300">{t.id}</td>
+                    <td className="py-2.5 px-4 font-mono text-xs text-slate-600">{t.from}</td>
+                    <td className="py-2.5 px-4 font-mono text-xs text-slate-600">{t.to}</td>
+                    <td className={'py-2.5 px-4 text-right font-mono text-xs font-semibold '+(t.predicted==='fraud'?'text-rose-600':'text-slate-400')}>{t.prob.toFixed(4)}</td>
+                    <td className="py-2.5 px-4 text-center"><span className={'badge '+(t.predicted==='fraud'?'badge-danger':'badge-success')}>{t.predicted==='fraud'?'Fraud':'Legit'}</span></td>
+                    <td className="py-2.5 px-4 text-center"><span className={'badge '+(t.actual==='fraud'?'badge-danger':'badge-success')}>{t.actual==='fraud'?'Fraud':'Legit'}</span></td>
+                    <td className="py-2.5 px-4 text-center text-base">{t.correct?'\u2705':'\u274C'}</td>
+                  </tr>
+                ))}</tbody>
+              </table>
+            </div>
+          )}
+
+          {pages>1&&!loading&&(
+            <div className="flex justify-center gap-2">
+              <button onClick={()=>setPage(p=>Math.max(1,p-1))} disabled={page===1} className="card px-4 py-2 text-sm font-medium text-slate-500 disabled:opacity-30 hover:bg-slate-50">{'\u2190'} Prev</button>
+              <span className="card px-4 py-2 text-sm font-semibold text-primary-600 bg-primary-50">{page} / {pages}</span>
+              <button onClick={()=>setPage(p=>Math.min(pages,p+1))} disabled={page>=pages} className="card px-4 py-2 text-sm font-medium text-slate-500 disabled:opacity-30 hover:bg-slate-50">Next {'\u2192'}</button>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    /* ═══════════════════ ANALYTICS ═══════════════════ */
+    function Analytics(){
+      const [dist,setDist]=useState(null);
+
+      const [err,setErr]=useState(false);
+      useEffect(()=>{
+        apiFetch('/api/score-distribution').then(setDist).catch(()=>setErr(true));
+      },[]);
+
+      if(err) return <ErrBox/>;
+      if(!dist) return <Spinner text="Loading analytics..."/>;
+
+      const cfg={type:'bar',data:{labels:dist.bins.map(b=>b.toFixed(2)),datasets:[{label:'Legit',data:dist.legit,backgroundColor:'rgba(52,211,153,0.5)',borderColor:'#34d399',borderWidth:1,borderRadius:3},{label:'Fraud',data:dist.fraud,backgroundColor:'rgba(251,113,133,0.5)',borderColor:'#fb7185',borderWidth:1,borderRadius:3}]},options:{responsive:true,maintainAspectRatio:false,plugins:{legend:{position:'top',labels:{color:'#64748b',font:{size:11,family:'Inter'},usePointStyle:true}}},scales:{x:{grid:{display:false},ticks:{color:'#94a3b8'}},y:{beginAtZero:true,grid:{color:'#f1f5f9'},ticks:{color:'#94a3b8'}}}}};
+
+      return(
+        <div className="fade-in space-y-6">
+          <div><h1 className="text-2xl font-bold text-slate-800">Model Analytics</h1><p className="text-sm text-slate-400 mt-0.5">Score distributions & model architecture</p></div>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+            {[{l:'Legit Mean',v:dist.stats.legit_mean.toFixed(4),c:'text-emerald-600',bg:'bg-emerald-50',b:'border-emerald-100'},{l:'Legit Median',v:dist.stats.legit_median.toFixed(4),c:'text-emerald-600',bg:'bg-emerald-50',b:'border-emerald-100'},{l:'Fraud Mean',v:dist.stats.fraud_mean.toFixed(4),c:'text-rose-600',bg:'bg-rose-50',b:'border-rose-100'},{l:'Fraud Median',v:dist.stats.fraud_median.toFixed(4),c:'text-rose-600',bg:'bg-rose-50',b:'border-rose-100'}].map(x=>
+              <div key={x.l} className={x.bg+' border '+x.b+' rounded-2xl p-5 text-center'}>
+                <div className="text-xs text-slate-400 font-semibold uppercase tracking-wider mb-1">{x.l}</div>
+                <div className={'text-2xl font-bold font-mono '+x.c}>{x.v}</div>
+              </div>
+            )}
+          </div>
+          <div className="card p-5"><h3 className="text-sm font-semibold text-slate-700 mb-3">Score Distribution by Class</h3><div style={{height:280}}><ChartCanvas config={cfg}/></div></div>
+          <div className="card p-6">
+            <h3 className="text-sm font-semibold text-slate-700 mb-5">Model Architecture</h3>
+            <div className="grid md:grid-cols-2 gap-6">
+              <div>
+                <h4 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">Network Layers</h4>
+                <div className="space-y-2">
+                  {[{l:'GCN Layer 1',d:'16 \u2192 64 features',c:'bg-indigo-50 border-indigo-100 text-indigo-600'},{l:'GCN Layer 2',d:'64 \u2192 64 features',c:'bg-indigo-50 border-indigo-100 text-indigo-600'},{l:'Edge Processor',d:'Linear(2\u219264) + ReLU',c:'bg-purple-50 border-purple-100 text-purple-600'},{l:'Classifier',d:'Linear(192\u219264) + Dropout(0.3)',c:'bg-blue-50 border-blue-100 text-blue-600'},{l:'Output',d:'Linear(64\u21921) + Sigmoid',c:'bg-emerald-50 border-emerald-100 text-emerald-600'}].map((layer,i)=>
+                    <div key={i} className={'flex items-center gap-3 border rounded-xl px-4 py-3 '+layer.c}>
+                      <span className={'w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold bg-white/80 '+layer.c}>{i+1}</span>
+                      <div><div className="text-sm font-semibold">{layer.l}</div><div className="text-xs opacity-70 font-mono">{layer.d}</div></div>
+                    </div>
+                  )}
+                </div>
+              </div>
+              <div>
+                <h4 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-3">Training Configuration</h4>
+                <div className="bg-slate-50 rounded-xl border border-slate-100 p-4 space-y-3 text-sm">
+                  {[['Optimizer','Adam (lr=0.01)'],['Loss Function','BCELoss (weighted)'],['Fraud Weight','420\u00D7'],['Epochs','100'],['Architecture','GCN + Edge MLP'],['Dataset','IBM AML (1.3M txns)']].map(([k,v])=>
+                    <div key={k} className="flex justify-between items-center">
+                      <span className="text-slate-400 font-medium">{k}</span>
+                      <span className="font-semibold text-slate-700 bg-white px-3 py-1 rounded-md border border-slate-100 text-xs font-mono">{v}</span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    /* ═══════════════════ LIVE DEMO ═══════════════════ */
+    function LiveDemo({th,setTh}){
+      const [fromAcc,setFromAcc]=useState('');
+      const [toAcc,setToAcc]=useState('');
+      const [result,setResult]=useState(null);
+      const [loading,setLoading]=useState(false);
+      const [error,setError]=useState('');
+
+      const handleLookup=()=>{
+        if(!fromAcc&&!toAcc){setError('Enter at least one account ID');return;}
+        setError('');setLoading(true);setResult(null);
+        let url='/api/predict?threshold='+th;
+        if(fromAcc)url+='&from_account='+fromAcc;
+        if(toAcc)url+='&to_account='+toAcc;
+        apiFetch(url).then(r=>{setResult(r);setLoading(false);}).catch(()=>{setError('Error contacting model server');setLoading(false);});
+      };
+
+      const riskStyle=level=>({
+        CRITICAL:'text-rose-600 bg-rose-50 border-rose-200',
+        HIGH:'text-amber-600 bg-amber-50 border-amber-200',
+        MEDIUM:'text-blue-600 bg-blue-50 border-blue-200',
+        LOW:'text-emerald-600 bg-emerald-50 border-emerald-200'
+      })[level]||'text-slate-600 bg-slate-50 border-slate-200';
+
+      return(
+        <div className="fade-in space-y-6">
+          <div>
+            <h1 className="text-2xl font-bold text-slate-800">Live Demo</h1>
+            <p className="text-sm text-slate-400 mt-0.5">Look up any account in the transaction graph and get real-time fraud scores from the trained model</p>
+          </div>
+
+          <div className="card p-6 space-y-5">
+            <div className="flex items-center justify-between flex-wrap gap-3">
+              <h3 className="text-sm font-semibold text-slate-700">Account Lookup</h3>
+              <div className="flex flex-wrap gap-2 items-center">
+                <span className="text-xs text-slate-400 font-medium">Try known fraud:</span>
+                {[
+                  {from:'10143',to:'',label:'#10143',prob:'0.9906',tip:'High-confidence fraud sender'},
+                  {from:'5439', to:'',label:'#5439', prob:'0.9850',tip:'Self-loop (circular tx)'},
+                  {from:'19352',to:'',label:'#19352',prob:'0.9736',tip:'Multi-transaction fraud'},
+                  {from:'17208',to:'',label:'#17208',prob:'0.9554',tip:'High-risk sender'},
+                ].map(ex=>(
+                  <button key={ex.from} title={ex.tip}
+                    onClick={()=>{setFromAcc(ex.from);setToAcc(ex.to);setResult(null);setError('');}}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-rose-200 bg-rose-50 text-rose-600 text-xs font-semibold hover:bg-rose-100 transition font-mono">
+                    {ex.label}
+                    <span className="text-rose-400 font-normal">{ex.prob}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="grid md:grid-cols-3 gap-4">
+              <div>
+                <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider block mb-2">From Account ID</label>
+                <input type="number" placeholder="e.g. 10583" value={fromAcc} onChange={e=>setFromAcc(e.target.value)} onKeyDown={e=>e.key==='Enter'&&handleLookup()} className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm font-mono outline-none focus:border-primary-400 focus:ring-2 focus:ring-primary-100 text-slate-700"/>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider block mb-2">To Account ID <span className="normal-case font-normal text-slate-300">(optional)</span></label>
+                <input type="number" placeholder="e.g. 29471" value={toAcc} onChange={e=>setToAcc(e.target.value)} onKeyDown={e=>e.key==='Enter'&&handleLookup()} className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm font-mono outline-none focus:border-primary-400 focus:ring-2 focus:ring-primary-100 text-slate-700"/>
+              </div>
+              <div>
+                <label className="text-xs font-semibold text-slate-400 uppercase tracking-wider block mb-2">Decision Threshold</label>
+                <div className="flex items-center gap-3 pt-1">
+                  <input type="range" min="0.01" max="0.99" step="0.01" value={th} onChange={e=>setTh(+e.target.value)} className="range-slider flex-1"/>
+                  <span className="text-sm font-bold text-primary-600 bg-primary-50 px-2.5 py-1.5 rounded-lg font-mono w-14 text-center">{th.toFixed(2)}</span>
+                </div>
+              </div>
+            </div>
+
+            {error&&<p className="text-sm text-rose-500 font-medium">{error}</p>}
+
+            <div className="flex items-center gap-4">
+              <button onClick={handleLookup} disabled={loading} className="bg-primary-600 hover:bg-primary-700 disabled:opacity-50 text-white font-semibold px-6 py-2.5 rounded-xl text-sm shadow-md shadow-primary-200 transition flex items-center gap-2">
+                {loading
+                  ?<><span className="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin"/><span>Analyzing...</span></>
+                  :<><Icon name="search" size={16} className="text-white"/><span>Analyze Account</span></>
+                }
+              </button>
+              <p className="text-xs text-slate-400">Queries the live trained GNN model on the IBM AML dataset</p>
+            </div>
+          </div>
+
+          {result&&(
+            <div className="fade-in space-y-4">
+              {!result.found?(
+                <div className="card p-10 text-center text-slate-400">
+                  <Icon name="search" size={40} className="mx-auto mb-3 text-slate-200"/>
+                  <p className="font-semibold text-slate-600">{result.message}</p>
+                  <p className="text-xs mt-1">Try a different account ID from the dataset</p>
+                </div>
+              ):(
+                <>
+                  <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+                    <div className={'stat-card card-lift border rounded-xl text-center '+riskStyle(result.risk_level)}>
+                      <p className="text-xs font-semibold uppercase tracking-wider opacity-70 mb-1">Risk Level</p>
+                      <p className="text-2xl font-extrabold">{result.risk_level}</p>
+                    </div>
+                    <Stat label="Transactions" value={result.total_transactions.toLocaleString()} sub="in dataset" color="blue" icon="chart"/>
+                    <Stat label="Max Fraud Prob" value={result.max_prob.toFixed(4)} color="rose" icon="alert"/>
+                    <Stat label="Avg Fraud Prob" value={result.avg_prob.toFixed(4)} color="amber" icon="target"/>
+                    <Stat label="Flagged" value={result.fraud_count+' / '+result.showing} sub={'at threshold '+th.toFixed(2)} color="indigo" icon="shield"/>
+                  </div>
+
+                  <div className="card overflow-hidden">
+                    <div className="px-5 py-3 border-b border-slate-100 bg-slate-50/50">
+                      <h3 className="text-sm font-semibold text-slate-700">Transactions — showing top {result.showing} by fraud score{result.total_transactions>result.showing?' (of '+result.total_transactions.toLocaleString()+' total)':''}</h3>
+                    </div>
+                    <table className="w-full text-sm">
+                      <thead><tr className="bg-slate-50 border-b border-slate-100 text-xs text-slate-400 uppercase tracking-wider">
+                        <th className="text-left py-3 px-4">Tx #</th>
+                        <th className="text-left py-3 px-4">From</th>
+                        <th className="text-left py-3 px-4">To</th>
+                        <th className="text-right py-3 px-4">Fraud Score</th>
+                        <th className="text-center py-3 px-4">Predicted</th>
+                        <th className="text-center py-3 px-4">Actual</th>
+                        <th className="text-center py-3 px-4">Correct</th>
+                      </tr></thead>
+                      <tbody>{result.transactions.map(t=>(
+                        <tr key={t.id} className={'table-row border-b border-slate-50 '+(t.predicted===t.actual?'':'bg-amber-50/30')}>
+                          <td className="py-2.5 px-4 font-mono text-xs text-slate-300">{t.id}</td>
+                          <td className="py-2.5 px-4 font-mono text-xs text-slate-600">{t.from}</td>
+                          <td className="py-2.5 px-4 font-mono text-xs text-slate-600">{t.to}</td>
+                          <td className={'py-2.5 px-4 text-right font-mono text-xs font-semibold '+(t.predicted==='fraud'?'text-rose-600':'text-slate-400')}>{t.prob.toFixed(4)}</td>
+                          <td className="py-2.5 px-4 text-center"><span className={'badge '+(t.predicted==='fraud'?'badge-danger':'badge-success')}>{t.predicted==='fraud'?'Fraud':'Legit'}</span></td>
+                          <td className="py-2.5 px-4 text-center"><span className={'badge '+(t.actual==='fraud'?'badge-danger':'badge-success')}>{t.actual==='fraud'?'Fraud':'Legit'}</span></td>
+                          <td className="py-2.5 px-4 text-center">{t.predicted===t.actual?'\u2705':'\u274C'}</td>
+                        </tr>
+                      ))}</tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    /* ═══════════════════ APP SHELL ═══════════════════ */
+    function App(){
+      const [page,setPage]=useState('overview');
+      const [th,setTh]=useState(0.95);
+      const [sweep,setSweep]=useState(null);
+      const [statusInfo,setStatusInfo]=useState(null);
+
+      useEffect(()=>{
+        apiFetch('/api/threshold-sweep').then(setSweep).catch(()=>{});
+        apiFetch('/api/status').then(setStatusInfo).catch(()=>{});
+      },[]);
+
+      const nav=[
+        {k:'overview',icon:'home',l:'Dashboard'},
+        {k:'flagged',icon:'users',l:'Flagged Accounts'},
+        {k:'tuner',icon:'target',l:'Threshold'},
+        {k:'inspector',icon:'search',l:'Transactions'},
+        {k:'analytics',icon:'chart',l:'Analytics'},
+        {k:'live',icon:'play',l:'Live Demo'},
+      ];
+
+      return(
+        <div className="flex min-h-screen bg-surface-50">
+          <aside className="sidebar w-60 fixed h-full flex flex-col z-20">
+            <div className="p-5 pb-6">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 bg-gradient-to-br from-primary-500 to-primary-700 rounded-xl flex items-center justify-center shadow-lg shadow-primary-200">
+                  <Icon name="shield" size={20} className="text-white"/>
+                </div>
+                <div>
+                  <div className="font-bold text-sm text-slate-800">AML Flagging</div>
+                  <div className="text-[10px] text-slate-400 font-medium">Fraud Detection AI</div>
+                </div>
+              </div>
+            </div>
+
+            <nav className="flex-1 px-3 space-y-0.5">
+              {nav.map(n=>
+                <button key={n.k} onClick={()=>setPage(n.k)} className={'nav-btn w-full text-left px-3 py-2.5 text-sm flex items-center gap-3 '+(page===n.k?'active':'')}>
+                  <Icon name={n.icon} size={18} className={'nav-icon '+(page===n.k?'text-primary-500':'text-slate-400')}/>
+                  <span>{n.l}</span>
+                </button>
+              )}
+            </nav>
+
+            <div className="p-3 m-3 bg-slate-50 rounded-xl border border-slate-100">
+              <div className="flex items-center gap-2 mb-2">
+                <div className={'w-2 h-2 rounded-full '+(statusInfo?.model_loaded?'bg-emerald-500 ring-pulse':'bg-red-400')}/>
+                <span className="text-xs font-semibold text-slate-600">{statusInfo?.model_loaded?'Model Active':statusInfo?'Model Error':'Connecting...'}</span>
+              </div>
+              <div className="text-[11px] text-slate-400 space-y-0.5">
+                <div>{statusInfo?(statusInfo.total_transactions||0).toLocaleString()+' transactions':'...'}</div>
+                <div>Model: HybridAML v1.0</div>
+                <div>GCN + Edge MLP</div>
+              </div>
+            </div>
+          </aside>
+
+          <main className="ml-60 flex-1 p-6 max-w-6xl">
+            {page==='overview'&&<Overview th={th} setTh={setTh}/>}
+            {page==='flagged'&&<FlaggedAccounts th={th} setTh={setTh}/>}
+            {page==='tuner'&&<ThresholdTuner th={th} setTh={setTh} sweep={sweep}/>}
+            {page==='inspector'&&<Inspector th={th} setTh={setTh}/>}
+            {page==='analytics'&&<Analytics/>}
+            {page==='live'&&<LiveDemo th={th} setTh={setTh}/>}
+          </main>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+  </script>
+</body>
+</html>
